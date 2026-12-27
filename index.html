@@ -1,0 +1,1320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Blueprint Studio — Auto-Architect · NAIMISH.DEV</title>
+<meta name="description" content="Auto-Architect blueprint drafting engine by Naimish (naimish.dev). 52+ live cursor-workers draw CAD floor plans, wiring traces, dimensions, and callouts at 60fps.">
+<meta name="theme-color" content="#071a33">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23071a33'/%3E%3Crect x='5' y='5' width='22' height='22' fill='none' stroke='%236ee7ff' stroke-width='1.5'/%3E%3Cpath d='M5 16h22M16 5v22' stroke='%231e4976' stroke-width='1'/%3E%3Ccircle cx='16' cy='16' r='4' fill='none' stroke='%23ffd166' stroke-width='1.5'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #071a33;
+    --bg-deep: #041122;
+    --grid: #1e4976;
+    --ink: #dff3ff;
+    --ink-soft: rgba(190, 226, 250, 0.72);
+    --ink-dim: rgba(140, 198, 238, 0.48);
+    --cyan: #6ee7ff;
+    --amber: #ffd166;
+    --hair: rgba(110, 231, 255, 0.24);
+    --hair-strong: rgba(186, 234, 255, 0.44);
+    --glass: rgba(6, 24, 48, 0.76);
+    --serif: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+    --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--mono);
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Editorial watermark strictly behind canvas */
+  .watermark {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 42%, #0c2a52 0%, var(--bg) 56%, var(--bg-deep) 100%);
+  }
+  .watermark span {
+    font-family: var(--serif);
+    font-style: italic;
+    font-weight: 400;
+    font-size: clamp(64px, 21vw, 240px);
+    line-height: 0.86;
+    letter-spacing: 0.04em;
+    color: rgba(173, 222, 255, 0.045);
+    white-space: nowrap;
+  }
+
+  /* Live CAD canvas fixed at z-index: 0 */
+  #bp {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 0;
+    touch-action: none;
+    cursor: crosshair;
+  }
+
+  /* Top minimal telemetry bar (z-index: 20, non-blocking between chips) */
+  .hud-top {
+    position: fixed;
+    top: max(10px, env(safe-area-inset-top));
+    left: 12px;
+    right: 12px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .brand-chip, .stat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--hair);
+    background: rgba(5, 21, 42, 0.68);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    font-size: 10px;
+    line-height: 1;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    pointer-events: auto;
+  }
+  .brand-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cyan);
+    box-shadow: 0 0 8px rgba(110, 231, 255, 0.9);
+    flex-shrink: 0;
+  }
+  .brand-chip strong { font-weight: 600; color: #fff; }
+  .stat-chip {
+    color: var(--ink-soft);
+    gap: 10px;
+  }
+  .stat-chip b { color: var(--cyan); font-weight: 600; }
+  .stat-chip .sep { opacity: 0.3; }
+
+  /* Subtle drag hint tucked beneath top bar */
+  .hint {
+    position: fixed;
+    top: calc(max(10px, env(safe-area-inset-top)) + 34px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    pointer-events: none;
+    font-size: 9px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--ink-dim);
+    white-space: nowrap;
+    transition: opacity 0.5s ease;
+  }
+  .hint.fade { opacity: 0; }
+
+  /* Revealed architectural showcase card (z-index: 20) */
+  .card-wrap {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 98px);
+    z-index: 20;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .spec-card {
+    width: 100%;
+    max-width: 396px;
+    padding: 18px 18px 16px;
+    border: 1px solid var(--hair-strong);
+    background: var(--glass);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: 0 20px 60px rgba(2, 10, 24, 0.58), inset 0 1px 0 rgba(210, 240, 255, 0.14);
+    pointer-events: auto;
+    opacity: 0;
+    transform: translateY(20px) scale(0.985);
+    visibility: hidden;
+    transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.55s cubic-bezier(0.22, 1, 0.36, 1),
+                visibility 0.55s;
+    position: relative;
+  }
+  .spec-card.open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    visibility: visible;
+  }
+  /* CAD corner ticks */
+  .spec-card::before, .spec-card::after {
+    content: '';
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    border-color: var(--cyan);
+    border-style: solid;
+    pointer-events: none;
+  }
+  .spec-card::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+  .spec-card::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+
+  .card-kicker {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 9.5px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--cyan);
+    margin-bottom: 8px;
+  }
+  .card-close {
+    appearance: none;
+    background: transparent;
+    border: 1px solid var(--hair);
+    color: var(--ink-soft);
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    padding: 4px 8px;
+    cursor: pointer;
+    transition: color 0.18s, border-color 0.18s, background 0.18s;
+  }
+  .card-close:hover, .card-close:active {
+    color: #fff;
+    border-color: var(--cyan);
+    background: rgba(110, 231, 255, 0.12);
+  }
+  .card-title {
+    font-family: var(--serif);
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 1.02;
+    letter-spacing: 0.01em;
+    color: #fff;
+    margin-bottom: 6px;
+  }
+  .card-sub {
+    font-size: 10.5px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+    margin-bottom: 14px;
+  }
+  .spec-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-top: 1px solid var(--hair);
+    border-left: 1px solid var(--hair);
+    margin-bottom: 12px;
+  }
+  .spec-cell {
+    padding: 8px 9px;
+    border-right: 1px solid var(--hair);
+    border-bottom: 1px solid var(--hair);
+    font-variant-numeric: tabular-nums;
+  }
+  .spec-cell span {
+    display: block;
+    font-size: 8.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-dim);
+    margin-bottom: 3px;
+  }
+  .spec-cell strong {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+    color: var(--ink-dim);
+  }
+  .card-foot a {
+    color: var(--amber);
+    text-decoration: none;
+    border-bottom: 1px solid rgba(255, 209, 102, 0.45);
+    padding-bottom: 1px;
+    white-space: nowrap;
+  }
+  .card-foot a:hover { color: #fff; border-color: #fff; }
+
+  /* Re-open chip when user hides the revealed card */
+  .reopen-chip {
+    position: fixed;
+    right: 12px;
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 98px);
+    z-index: 20;
+    appearance: none;
+    border: 1px solid var(--hair-strong);
+    background: var(--glass);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: var(--amber);
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    padding: 8px 12px;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.28s;
+  }
+  .reopen-chip.show { opacity: 1; pointer-events: auto; }
+
+  /* Compact bottom frosted-glass control bar (z-index: 20) */
+  .dock {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    z-index: 20;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .dock-inner {
+    width: 100%;
+    max-width: 600px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+    padding: 6px;
+    border: 1px solid var(--hair);
+    background: rgba(5, 21, 42, 0.78);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow: 0 12px 38px rgba(2, 10, 24, 0.55);
+    pointer-events: auto;
+  }
+  .ctrl {
+    appearance: none;
+    min-height: 36px;
+    padding: 6px 6px;
+    border: 1px solid rgba(110, 231, 255, 0.18);
+    background: rgba(14, 44, 80, 0.45);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 9.2px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.16s, border-color 0.16s, color 0.16s, transform 0.1s;
+    font-variant-numeric: tabular-nums;
+  }
+  .ctrl:active { transform: scale(0.97); }
+  .ctrl:hover { border-color: var(--cyan); background: rgba(24, 72, 122, 0.56); }
+  .ctrl.active {
+    border-color: var(--cyan);
+    background: rgba(110, 231, 255, 0.18);
+    color: #fff;
+  }
+  .ctrl.amber.active {
+    border-color: var(--amber);
+    background: rgba(255, 209, 102, 0.16);
+    color: var(--amber);
+  }
+  .ctrl.wide { grid-column: span 1; }
+  /* Clean 2-row symmetry on 360px: row1=3 buttons, row2=2 buttons spanning evenly */
+  .dock-inner .ctrl:nth-child(4) { grid-column: 1 / span 1; }
+  .dock-inner .ctrl:nth-child(5) { grid-column: 2 / span 2; }
+
+  /* Progress hairline on top edge of dock */
+  .prog-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -1px;
+    height: 2px;
+    background: rgba(110, 231, 255, 0.1);
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .prog-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--cyan), var(--amber));
+    transition: width 0.12s linear;
+  }
+
+  @media (min-width: 600px) {
+    .hud-top { left: 20px; right: 20px; top: 16px; }
+    .hint { top: 54px; }
+    .card-wrap { bottom: 82px; left: 20px; right: 20px; }
+    .reopen-chip { right: 20px; bottom: 82px; }
+    .dock { bottom: 16px; }
+    .dock-inner {
+      display: flex;
+      max-width: 680px;
+      gap: 6px;
+      padding: 6px;
+    }
+    .dock-inner .ctrl {
+      flex: 1;
+      min-height: 38px;
+      font-size: 9.8px;
+      padding: 6px 10px;
+    }
+    .dock-inner .ctrl:nth-child(5) { flex: 1.2; }
+  }
+</style>
+</head>
+<body>
+  <div class="watermark" aria-hidden="true">
+    <span>BLUEPRINT</span>
+    <span>ARCHITECT</span>
+  </div>
+
+  <canvas id="bp" aria-label="Interactive architectural blueprint canvas"></canvas>
+
+  <header class="hud-top">
+    <div class="brand-chip">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <strong>NAIMISH.DEV</strong>
+      <span style="opacity:.45">·</span>
+      <span>A-01</span>
+    </div>
+    <div class="stat-chip" aria-live="polite">
+      <span>W <b id="hud-workers">52</b></span>
+      <span class="sep">|</span>
+      <span><b id="hud-pct">0%</b></span>
+      <span class="sep">|</span>
+      <span id="hud-time">00.0s</span>
+    </div>
+  </header>
+
+  <div class="hint" id="hint">TAP OR DRAG TO SPAWN DRAFTING WORKERS</div>
+
+  <div class="card-wrap">
+    <article class="spec-card" id="spec-card" aria-label="Blueprint Studio showcase card">
+      <div class="card-kicker">
+        <span>SHEET A-01 · REV 2.0 · LIVE CAD</span>
+        <button type="button" class="card-close" id="btn-hide-card">HIDE</button>
+      </div>
+      <h1 class="card-title">NAIMISH.DEV · Blueprint Studio</h1>
+      <p class="card-sub">Autonomous multi-agent CAD drafting sequence — floor plans, orthogonal MEP traces, callouts, and dimension arrows rendered at 60fps.</p>
+      <div class="spec-grid">
+        <div class="spec-cell"><span>Scale</span><strong>1 : 100</strong></div>
+        <div class="spec-cell"><span>Workers</span><strong id="spec-workers">52</strong></div>
+        <div class="spec-cell"><span>Vectors</span><strong id="spec-vectors">0</strong></div>
+        <div class="spec-cell"><span>Time</span><strong id="spec-elapsed">18.0s</strong></div>
+        <div class="spec-cell"><span>DPR Cap</span><strong id="spec-dpr">1.75</strong></div>
+        <div class="spec-cell"><span>Grid</span><strong id="spec-grid">ON</strong></div>
+      </div>
+      <div class="card-foot">
+        <span>BUILT ON VIVO Y35 · TERMUX</span>
+        <a href="https://github.com/naimish-dev7/blueprint-studio" target="_blank" rel="noopener">GITHUB ↗</a>
+      </div>
+    </article>
+  </div>
+
+  <button type="button" class="reopen-chip" id="btn-show-card">SPECS A-01</button>
+
+  <nav class="dock" aria-label="Blueprint controls">
+    <div class="dock-inner" style="position:relative;">
+      <div class="prog-track" aria-hidden="true"><div class="prog-fill" id="prog-fill"></div></div>
+      <button type="button" class="ctrl" id="btn-replay">Replay</button>
+      <button type="button" class="ctrl" id="btn-speed">2X Speed</button>
+      <button type="button" class="ctrl" id="btn-workers">Add Workers</button>
+      <button type="button" class="ctrl active" id="btn-grid">Toggle Grid</button>
+      <button type="button" class="ctrl amber" id="btn-audio">Audio: Off</button>
+    </div>
+  </nav>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ---------------- Constants & State ---------------- */
+  const TOTAL_DURATION = 18.0; // seconds at 1x speed
+  const INITIAL_WORKERS = 52;
+  const MAX_WORKERS = 120;
+  const DPR_CAP = 1.75;
+
+  const canvas = document.getElementById('bp');
+  const ctx = canvas.getContext('2d', { alpha: true });
+
+  // Offscreen static layers for locked 60fps on Android
+  const gridCanvas = document.createElement('canvas');
+  const gridCtx = gridCanvas.getContext('2d');
+  const draftCanvas = document.createElement('canvas');
+  const draftCtx = draftCanvas.getContext('2d');
+
+  // Pre-rendered radial glow sprites (zero shadowBlur in hot loop)
+  function makeGlowSprite(rgb, size = 32) {
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const g = c.getContext('2d');
+    const r = size / 2;
+    const grad = g.createRadialGradient(r, r, 0, r, r, r);
+    grad.addColorStop(0, `rgba(${rgb}, 0.95)`);
+    grad.addColorStop(0.28, `rgba(${rgb}, 0.45)`);
+    grad.addColorStop(0.65, `rgba(${rgb}, 0.1)`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    return c;
+  }
+  const cyanGlow = makeGlowSprite('110, 231, 255', 32);
+  const amberGlow = makeGlowSprite('255, 209, 102', 32);
+
+  // DOM refs
+  const hudWorkers = document.getElementById('hud-workers');
+  const hudPct = document.getElementById('hud-pct');
+  const hudTime = document.getElementById('hud-time');
+  const progFill = document.getElementById('prog-fill');
+  const specCard = document.getElementById('spec-card');
+  const specWorkers = document.getElementById('spec-workers');
+  const specVectors = document.getElementById('spec-vectors');
+  const specElapsed = document.getElementById('spec-elapsed');
+  const specDpr = document.getElementById('spec-dpr');
+  const specGrid = document.getElementById('spec-grid');
+  const hintEl = document.getElementById('hint');
+  const btnReplay = document.getElementById('btn-replay');
+  const btnSpeed = document.getElementById('btn-speed');
+  const btnWorkers = document.getElementById('btn-workers');
+  const btnGrid = document.getElementById('btn-grid');
+  const btnAudio = document.getElementById('btn-audio');
+  const btnHideCard = document.getElementById('btn-hide-card');
+  const btnShowCard = document.getElementById('btn-show-card');
+
+  let viewW = 360, viewH = 640, dpr = 1;
+  let sheet = { x: 20, y: 76, w: 320, h: 460 };
+  let speed = 1;
+  let showGrid = true;
+  let elapsed = 0;
+  let cardRevealed = false;
+  let cardDismissed = false;
+  let tasks = [];
+  let workers = [];
+  let pulses = []; // signal pulses along completed MEP traces
+  let totalTaskCount = 0;
+  let completedTaskCount = 0;
+  let lastTs = 0;
+  let audioTimer = 0;
+  let userWorkerSeq = 1;
+  let dragActive = false;
+  let lastDragPt = null;
+  let hintHidden = false;
+
+  /* ---------------- Web Audio Mechanical Drafting Synth ---------------- */
+  let audioCtx = null;
+  let audioOn = false;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playTick(pitch = 980, gainVal = 0.025, dur = 0.024) {
+    if (!audioOn || !audioCtx || audioCtx.state !== 'running') return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(pitch, now);
+    osc.frequency.exponentialRampToValueAtTime(pitch * 0.42, now + dur);
+    g.gain.setValueAtTime(gainVal, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(g);
+    g.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.005);
+  }
+
+  function playCompleteChime() {
+    if (!audioOn || !audioCtx || audioCtx.state !== 'running') return;
+    const now = audioCtx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.09);
+      g.gain.setValueAtTime(0.0001, now + i * 0.09);
+      g.gain.linearRampToValueAtTime(0.032, now + i * 0.09 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.09 + 0.55);
+      osc.connect(g);
+      g.connect(audioCtx.destination);
+      osc.start(now + i * 0.09);
+      osc.stop(now + i * 0.09 + 0.58);
+    });
+  }
+
+  /* ---------------- Coordinate Layout ---------------- */
+  function computeLayout() {
+    const padX = viewW < 520 ? 14 : 36;
+    const topSafe = viewW < 520 ? 64 : 68;
+    const botSafe = viewW < 520 ? 112 : 84;
+    const availW = Math.max(240, viewW - padX * 2);
+    const availH = Math.max(300, viewH - topSafe - botSafe);
+
+    // Tall crisp sheet on portrait phones, wide studio sheet on desktop
+    const targetAspect = viewW < 520 ? 0.66 : 1.32;
+    let w = availW;
+    let h = w / targetAspect;
+    if (h > availH) {
+      h = availH;
+      w = h * targetAspect;
+    }
+    sheet = {
+      x: Math.round((viewW - w) * 0.5),
+      y: Math.round(topSafe + (availH - h) * 0.5),
+      w: Math.round(w),
+      h: Math.round(h)
+    };
+  }
+
+  // Normalized sheet coordinate -> viewport pixel
+  const sx = nx => sheet.x + nx * sheet.w;
+  const sy = ny => sheet.y + ny * sheet.h;
+
+  function renderGridLayer() {
+    gridCanvas.width = Math.round(viewW * dpr);
+    gridCanvas.height = Math.round(viewH * dpr);
+    gridCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    gridCtx.clearRect(0, 0, viewW, viewH);
+
+    // Subtle engineering grid (#1e4976)
+    const step = viewW < 520 ? 18 : 24;
+    const major = step * 4;
+
+    gridCtx.strokeStyle = 'rgba(30, 73, 118, 0.42)';
+    gridCtx.lineWidth = 0.75;
+    gridCtx.beginPath();
+    for (let x = 0; x <= viewW; x += step) {
+      gridCtx.moveTo(x + 0.5, 0);
+      gridCtx.lineTo(x + 0.5, viewH);
+    }
+    for (let y = 0; y <= viewH; y += step) {
+      gridCtx.moveTo(0, y + 0.5);
+      gridCtx.lineTo(viewW, y + 0.5);
+    }
+    gridCtx.stroke();
+
+    gridCtx.strokeStyle = 'rgba(56, 130, 198, 0.32)';
+    gridCtx.lineWidth = 1;
+    gridCtx.beginPath();
+    for (let x = 0; x <= viewW; x += major) {
+      gridCtx.moveTo(x + 0.5, 0);
+      gridCtx.lineTo(x + 0.5, viewH);
+    }
+    for (let y = 0; y <= viewH; y += major) {
+      gridCtx.moveTo(0, y + 0.5);
+      gridCtx.lineTo(viewW, y + 0.5);
+    }
+    gridCtx.stroke();
+
+    // Fine crosshair dots at major intersections
+    gridCtx.fillStyle = 'rgba(110, 231, 255, 0.22)';
+    for (let x = major; x < viewW; x += major) {
+      for (let y = major; y < viewH; y += major) {
+        gridCtx.fillRect(x - 1, y - 1, 2, 2);
+      }
+    }
+  }
+
+  /* ---------------- Blueprint Task Builder ---------------- */
+  function buildTasks() {
+    const list = [];
+    let tid = 0;
+    const addLine = (x1, y1, x2, y2, start, dur, style = {}) => {
+      list.push({
+        id: tid++,
+        kind: 'line',
+        x1: sx(x1), y1: sy(y1), x2: sx(x2), y2: sy(y2),
+        start, dur, progress: 0, prevP: 0, done: false,
+        color: style.color || 'rgba(223, 243, 255, 0.88)',
+        width: style.width || 1.25,
+        dash: style.dash || null,
+        glow: style.glow || 'cyan',
+        arrow: !!style.arrow,
+        pulse: !!style.pulse,
+        assigned: false
+      });
+    };
+
+    const addRect = (x, y, w, h, start, dur, style = {}) => {
+      const seg = dur / 4;
+      addLine(x, y, x + w, y, start, seg, style);
+      addLine(x + w, y, x + w, y + h, start + seg * 0.6, seg, style);
+      addLine(x + w, y + h, x, y + h, start + seg * 1.2, seg, style);
+      addLine(x, y + h, x, y, start + seg * 1.8, seg, style);
+    };
+
+    const addArc = (cx, cy, rFrac, a0, a1, start, dur, style = {}) => {
+      const r = rFrac * Math.min(sheet.w, sheet.h);
+      list.push({
+        id: tid++,
+        kind: 'arc',
+        cx: sx(cx), cy: sy(cy), r, a0, a1,
+        start, dur, progress: 0, prevP: 0, done: false,
+        color: style.color || 'rgba(130, 208, 250, 0.72)',
+        width: style.width || 1,
+        dash: style.dash || null,
+        glow: style.glow || 'cyan',
+        assigned: false
+      });
+    };
+
+    const addCircle = (cx, cy, rFrac, start, dur, style = {}) => {
+      addArc(cx, cy, rFrac, -Math.PI / 2, Math.PI * 1.5, start, dur, style);
+    };
+
+    const addLabel = (nx, ny, text, start, dur, style = {}) => {
+      list.push({
+        id: tid++,
+        kind: 'label',
+        x: sx(nx), y: sy(ny), text,
+        start, dur, progress: 0, prevP: 0, done: false,
+        color: style.color || 'rgba(198, 234, 255, 0.88)',
+        size: style.size || (viewW < 520 ? 8.2 : 9.6),
+        align: style.align || 'left',
+        bold: !!style.bold,
+        glow: style.glow || 'amber',
+        assigned: false
+      });
+    };
+
+    const addPoly = (pts, start, dur, style = {}) => {
+      const per = dur / Math.max(1, pts.length - 1);
+      for (let i = 0; i < pts.length - 1; i++) {
+        addLine(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], start + i * per, per, style);
+      }
+    };
+
+    // ----- ZONE A: Sheet Border, Datum Ticks & Title Band (0.0s – 3.0s) -----
+    addRect(0.0, 0.0, 1.0, 1.0, 0.0, 1.8, { color: 'rgba(190, 232, 255, 0.9)', width: 1.5 });
+    addRect(0.018, 0.014, 0.964, 0.972, 0.25, 1.6, { color: 'rgba(110, 231, 255, 0.36)', width: 0.8 });
+
+    // Corner crop brackets
+    const cm = 0.045;
+    addLine(-0.02, 0, 0.03, 0, 0.1, 0.4, { color: '#6ee7ff', width: 1.2 });
+    addLine(0, -0.015, 0, cm, 0.1, 0.4, { color: '#6ee7ff', width: 1.2 });
+    addLine(0.97, 0, 1.02, 0, 0.2, 0.4, { color: '#6ee7ff', width: 1.2 });
+    addLine(1, -0.015, 1, cm, 0.2, 0.4, { color: '#6ee7ff', width: 1.2 });
+    addLine(-0.02, 1, 0.03, 1, 0.3, 0.4, { color: '#6ee7ff', width: 1.2 });
+    addLine(0, 1 - cm, 0, 1.015, 0.3, 0.4, { color: '#6ee7ff', width: 1.2 });
+    addLine(0.97, 1, 1.02, 1, 0.4, 0.4, { color: '#6ee7ff', width: 1.2 });
+    addLine(1, 1 - cm, 1, 1.015, 0.4, 0.4, { color: '#6ee7ff', width: 1.2 });
+
+    // Axis ticks A-D & 01-06
+    ['A', 'B', 'C', 'D'].forEach((lbl, i) => {
+      const gx = 0.18 + i * 0.213;
+      addLine(gx, 0.014, gx, 0.032, 0.8 + i * 0.15, 0.25, { color: 'rgba(110,231,255,0.5)', width: 0.9 });
+      addLine(gx, 0.032, gx, 0.968, 1.0 + i * 0.12, 1.4, { color: 'rgba(70,150,210,0.16)', width: 0.65, dash: [4, 6] });
+      addLabel(gx, 0.008, lbl, 1.0 + i * 0.15, 0.3, { align: 'center', color: 'rgba(110,231,255,0.65)', size: 8 });
+    });
+    ['01', '02', '03', '04', '05'].forEach((lbl, i) => {
+      const gy = 0.16 + i * 0.175;
+      addLine(0.018, gy, 0.034, gy, 0.9 + i * 0.15, 0.25, { color: 'rgba(110,231,255,0.5)', width: 0.9 });
+      addLine(0.034, gy, 0.966, gy, 1.1 + i * 0.12, 1.3, { color: 'rgba(70,150,210,0.16)', width: 0.65, dash: [4, 6] });
+      addLabel(0.025, gy - 0.012, lbl, 1.15 + i * 0.14, 0.3, { color: 'rgba(110,231,255,0.58)', size: 7.4 });
+    });
+
+    // ----- ZONE B: CAD Floor Plan & Structural Walls (1.6s – 9.0s) -----
+    const wallOut = { color: 'rgba(232, 247, 255, 0.95)', width: 2.0 };
+    const wallIn = { color: 'rgba(216, 240, 255, 0.85)', width: 1.45 };
+    const wallThin = { color: 'rgba(130, 208, 250, 0.58)', width: 0.9 };
+
+    // Outer load-bearing envelope (double-wall architectural thickness)
+    addRect(0.11, 0.12, 0.78, 0.70, 1.5, 2.4, wallOut);
+    addRect(0.132, 0.138, 0.736, 0.664, 1.9, 2.4, wallThin);
+
+    // Interior room partitions
+    addLine(0.132, 0.35, 0.44, 0.35, 3.0, 1.2, wallIn);
+    addLine(0.56, 0.35, 0.868, 0.35, 3.2, 1.2, wallIn);
+    addLine(0.47, 0.138, 0.47, 0.28, 3.4, 0.9, wallIn);
+    addLine(0.47, 0.35, 0.47, 0.44, 3.6, 0.8, wallIn);
+    addLine(0.132, 0.59, 0.42, 0.59, 3.8, 1.2, wallIn);
+    addLine(0.58, 0.59, 0.868, 0.59, 4.0, 1.2, wallIn);
+    addLine(0.62, 0.59, 0.62, 0.70, 4.2, 0.8, wallIn);
+    addLine(0.62, 0.74, 0.62, 0.802, 4.3, 0.6, wallIn);
+
+    // Glazing window ticks on north & south walls
+    for (let i = 0; i < 3; i++) {
+      const wx = 0.2 + i * 0.22;
+      addLine(wx, 0.12, wx + 0.12, 0.12, 4.4 + i * 0.2, 0.45, { color: '#6ee7ff', width: 2.2 });
+      addLine(wx, 0.129, wx + 0.12, 0.129, 4.5 + i * 0.2, 0.45, { color: '#071a33', width: 1.0 });
+    }
+    addLine(0.24, 0.82, 0.46, 0.82, 4.8, 0.7, { color: '#6ee7ff', width: 2.2 });
+    addLine(0.58, 0.82, 0.76, 0.82, 5.0, 0.7, { color: '#6ee7ff', width: 2.2 });
+
+    // Door swings (quarter arcs + door leaf)
+    addLine(0.44, 0.35, 0.44, 0.285, 5.0, 0.45, { color: '#ffd166', width: 1.1 });
+    addArc(0.44, 0.35, 0.11, -Math.PI / 2, 0, 5.2, 0.9, { color: 'rgba(255, 209, 102, 0.65)', width: 0.9, dash: [3, 3], glow: 'amber' });
+    addLine(0.56, 0.35, 0.56, 0.415, 5.3, 0.45, { color: '#ffd166', width: 1.1 });
+    addArc(0.56, 0.35, 0.11, Math.PI * 0.5, Math.PI, 5.5, 0.9, { color: 'rgba(255, 209, 102, 0.65)', width: 0.9, dash: [3, 3], glow: 'amber' });
+    addLine(0.42, 0.59, 0.42, 0.66, 5.6, 0.45, { color: '#ffd166', width: 1.1 });
+    addArc(0.42, 0.59, 0.12, 0, Math.PI / 2, 5.8, 0.9, { color: 'rgba(255, 209, 102, 0.65)', width: 0.9, dash: [3, 3], glow: 'amber' });
+
+    // Stair treads in lower-right core
+    for (let i = 0; i < 8; i++) {
+      const ty = 0.618 + i * 0.022;
+      addLine(0.655, ty, 0.835, ty, 5.4 + i * 0.18, 0.55, { color: 'rgba(190, 232, 255, 0.65)', width: 0.9 });
+    }
+    addLine(0.745, 0.79, 0.745, 0.612, 6.2, 0.8, { color: 'rgba(110, 231, 255, 0.78)', width: 1.0, arrow: true });
+
+    // Diagonal drafting hatch in utility bay (top-right corner)
+    for (let i = 0; i < 6; i++) {
+      const off = i * 0.028;
+      addLine(0.73 + off, 0.138, 0.868, 0.25 - off * 0.65, 5.6 + i * 0.14, 0.55, { color: 'rgba(110, 231, 255, 0.24)', width: 0.7 });
+    }
+
+    // Central Atrium / Core Compass Rose
+    addCircle(0.5, 0.47, 0.165, 4.8, 1.8, { color: 'rgba(110, 231, 255, 0.82)', width: 1.3 });
+    addCircle(0.5, 0.47, 0.125, 5.4, 1.6, { color: 'rgba(190, 232, 255, 0.45)', width: 0.8, dash: [4, 4] });
+    addCircle(0.5, 0.47, 0.055, 6.0, 1.1, { color: '#ffd166', width: 1.2, glow: 'amber' });
+    addLine(0.37, 0.47, 0.63, 0.47, 6.1, 0.8, { color: 'rgba(110, 231, 255, 0.42)', width: 0.75, dash: [3, 4] });
+    addLine(0.5, 0.375, 0.5, 0.565, 6.2, 0.8, { color: 'rgba(110, 231, 255, 0.42)', width: 0.75, dash: [3, 4] });
+
+    // Workstations / CAD desks in studio wing (left middle)
+    addRect(0.18, 0.19, 0.18, 0.065, 5.8, 0.9, { color: 'rgba(160, 222, 255, 0.6)', width: 0.95 });
+    addRect(0.18, 0.41, 0.11, 0.13, 6.1, 0.9, { color: 'rgba(160, 222, 255, 0.6)', width: 0.95 });
+    addRect(0.71, 0.41, 0.11, 0.13, 6.3, 0.9, { color: 'rgba(160, 222, 255, 0.6)', width: 0.95 });
+    addRect(0.19, 0.64, 0.17, 0.10, 6.5, 0.9, { color: 'rgba(160, 222, 255, 0.6)', width: 0.95 });
+
+    // Server rack slots in top-right lab
+    for (let i = 0; i < 3; i++) {
+      addRect(0.53 + i * 0.06, 0.18, 0.042, 0.09, 6.6 + i * 0.2, 0.6, { color: 'rgba(110, 231, 255, 0.55)', width: 0.85 });
+    }
+
+    // ----- ZONE C: Wiring & MEP Bus Traces (6.8s – 13.2s) -----
+    const traceCyan = { color: 'rgba(110, 231, 255, 0.82)', width: 1.15, pulse: true, glow: 'cyan' };
+    const traceAmber = { color: 'rgba(255, 209, 102, 0.72)', width: 1.0, dash: [5, 3], pulse: true, glow: 'amber' };
+
+    addPoly([[0.5, 0.47], [0.40, 0.47], [0.34, 0.42], [0.34, 0.26], [0.27, 0.22]], 6.8, 2.2, traceCyan);
+    addPoly([[0.5, 0.47], [0.60, 0.47], [0.65, 0.42], [0.65, 0.27], [0.59, 0.23]], 7.1, 2.2, traceCyan);
+    addPoly([[0.5, 0.47], [0.5, 0.55], [0.44, 0.62], [0.36, 0.69], [0.27, 0.69]], 7.5, 2.3, traceCyan);
+    addPoly([[0.5, 0.47], [0.56, 0.53], [0.76, 0.53], [0.76, 0.48]], 7.8, 2.0, traceAmber);
+    addPoly([[0.23, 0.47], [0.31, 0.47], [0.36, 0.52], [0.46, 0.52]], 8.4, 1.9, traceAmber);
+    addPoly([[0.65, 0.27], [0.72, 0.27], [0.78, 0.31], [0.78, 0.41]], 9.0, 1.9, traceCyan);
+    addPoly([[0.36, 0.69], [0.54, 0.69], [0.58, 0.73], [0.65, 0.73]], 9.5, 1.9, traceAmber);
+
+    // Junction nodes
+    [[0.27, 0.22], [0.59, 0.23], [0.27, 0.69], [0.76, 0.48], [0.23, 0.47], [0.65, 0.73]].forEach(([nx, ny], i) => {
+      addCircle(nx, ny, 0.017, 9.2 + i * 0.25, 0.55, { color: '#ffd166', width: 1.4, glow: 'amber' });
+    });
+
+    // ----- ZONE D: Dimension Arrows & Callout Boxes (10.0s – 16.0s) -----
+    const dimStyle = { color: 'rgba(182, 224, 255, 0.76)', width: 0.9, arrow: true };
+    // Top horizontal dimension
+    addLine(0.11, 0.072, 0.11, 0.115, 10.0, 0.4, { color: 'rgba(182,224,255,0.45)', width: 0.7 });
+    addLine(0.89, 0.072, 0.89, 0.115, 10.1, 0.4, { color: 'rgba(182,224,255,0.45)', width: 0.7 });
+    addLine(0.11, 0.088, 0.89, 0.088, 10.3, 1.4, dimStyle);
+    addLabel(0.5, 0.076, '14.40 M', 11.2, 0.7, { align: 'center', color: '#6ee7ff', bold: true });
+
+    // Right vertical dimension
+    addLine(0.896, 0.12, 0.945, 0.12, 10.4, 0.35, { color: 'rgba(182,224,255,0.45)', width: 0.7 });
+    addLine(0.896, 0.82, 0.945, 0.82, 10.5, 0.35, { color: 'rgba(182,224,255,0.45)', width: 0.7 });
+    addLine(0.928, 0.12, 0.928, 0.82, 10.7, 1.6, dimStyle);
+    addLabel(0.916, 0.47, '08.20 M', 11.9, 0.7, { align: 'right', color: '#6ee7ff', size: 7.4 });
+
+    // Bottom horizontal sub-dimension
+    addLine(0.11, 0.855, 0.89, 0.855, 11.0, 1.3, dimStyle);
+    addLabel(0.5, 0.876, 'STRUCTURAL SPAN · GRID A–D', 11.8, 0.9, { align: 'center', color: 'rgba(190,226,250,0.72)', size: 7.5 });
+
+    // Callout leader boxes
+    addPoly([[0.54, 0.44], [0.60, 0.39], [0.69, 0.39]], 11.4, 1.0, { color: '#ffd166', width: 0.95, glow: 'amber' });
+    addLabel(0.70, 0.386, 'CORE-01', 12.1, 0.65, { color: '#ffd166', bold: true, size: 7.8 });
+
+    addPoly([[0.27, 0.22], [0.22, 0.29], [0.16, 0.29]], 11.9, 0.9, { color: '#6ee7ff', width: 0.85 });
+    addLabel(0.16, 0.312, 'STUDIO LAB', 12.5, 0.7, { color: '#dff3ff', size: 7.5 });
+
+    addLabel(0.66, 0.164, 'RACK-BUS', 12.8, 0.7, { color: 'rgba(110,231,255,0.85)', size: 7.3 });
+    addLabel(0.20, 0.774, 'ARCHIVE', 13.0, 0.6, { color: 'rgba(190,226,250,0.75)', size: 7.3 });
+    addLabel(0.745, 0.806, 'UP ▲', 13.2, 0.5, { align: 'center', color: '#ffd166', size: 7.2 });
+
+    // ----- ZONE E: Sheet Title Stamp (13.4s – 16.5s) -----
+    addRect(0.05, 0.90, 0.90, 0.068, 13.4, 1.6, { color: 'rgba(110,231,255,0.55)', width: 1.0 });
+    addLine(0.62, 0.90, 0.62, 0.968, 14.0, 0.5, { color: 'rgba(110,231,255,0.42)', width: 0.8 });
+    addLabel(0.08, 0.927, 'NAIMISH.DEV · BLUEPRINT STUDIO', 14.2, 1.4, { color: '#ffffff', bold: true, size: viewW < 520 ? 8.3 : 10.5 });
+    addLabel(0.08, 0.950, 'AUTO-ARCHITECT · LIVE MULTI-AGENT CAD', 14.8, 1.3, { color: 'rgba(145,212,248,0.72)', size: 7.0 });
+    addLabel(0.65, 0.927, 'SCALE 1:100', 14.9, 0.9, { color: '#ffd166', size: 7.4, bold: true });
+    addLabel(0.65, 0.950, 'DWG A-01 / R2', 15.3, 0.8, { color: 'rgba(190,226,250,0.72)', size: 6.8 });
+
+    // Datum crosshairs on outer left/right midpoint
+    addLine(0.04, 0.47, 0.09, 0.47, 15.0, 0.6, { color: '#ffd166', width: 1.0 });
+    addLabel(0.042, 0.456, 'EL +3.60', 15.3, 0.7, { color: '#ffd166', size: 6.8 });
+
+    return list;
+  }
+
+  /* ---------------- Worker Pool ---------------- */
+  function createWorker(idLabel, x, y, extra = false) {
+    return {
+      id: idLabel,
+      x, y,
+      tx: x, ty: y,
+      vx: 0, vy: 0,
+      extra,
+      task: null,
+      tone: extra ? 'amber' : (Math.random() < 0.22 ? 'amber' : 'cyan'),
+      phase: Math.random() * Math.PI * 2,
+      // For ambient/extra workers sketching micro-vectors
+      sketchPts: [],
+      idleTimer: Math.random() * 1.4
+    };
+  }
+
+  function resetScene() {
+    computeLayout();
+    renderGridLayer();
+    draftCanvas.width = Math.round(viewW * dpr);
+    draftCanvas.height = Math.round(viewH * dpr);
+    draftCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draftCtx.clearRect(0, 0, viewW, viewH);
+
+    tasks = buildTasks();
+    totalTaskCount = tasks.length;
+    completedTaskCount = 0;
+    pulses = [];
+    elapsed = 0;
+    cardRevealed = false;
+    cardDismissed = false;
+    specCard.classList.remove('open');
+    btnShowCard.classList.remove('show');
+    hintEl.classList.remove('fade');
+    hintHidden = false;
+
+    const count = Math.max(INITIAL_WORKERS, Math.min(MAX_WORKERS, workers.length || INITIAL_WORKERS));
+    workers = [];
+    for (let i = 0; i < count; i++) {
+      const lbl = `W-${String(i + 1).padStart(2, '0')}`;
+      const ang = (i / count) * Math.PI * 2;
+      const rad = Math.min(sheet.w, sheet.h) * (0.28 + (i % 4) * 0.11);
+      workers.push(createWorker(lbl, sx(0.5) + Math.cos(ang) * rad, sy(0.47) + Math.sin(ang) * rad, false));
+    }
+    updateHud();
+  }
+
+  /* ---------------- Static Bake Drawing Helpers ---------------- */
+  function drawArrowHead(c, x1, y1, x2, y2, size = 5.5) {
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    c.beginPath();
+    c.moveTo(x2, y2);
+    c.lineTo(x2 - Math.cos(ang - 0.42) * size, y2 - Math.sin(ang - 0.42) * size);
+    c.moveTo(x2, y2);
+    c.lineTo(x2 - Math.cos(ang + 0.42) * size, y2 - Math.sin(ang + 0.42) * size);
+    c.stroke();
+  }
+
+  function bakeSegment(t, p0, p1) {
+    draftCtx.save();
+    if (t.kind === 'line') {
+      draftCtx.strokeStyle = t.color;
+      draftCtx.lineWidth = t.width;
+      draftCtx.lineCap = 'round';
+      if (t.dash) draftCtx.setLineDash(t.dash);
+      const ax = t.x1 + (t.x2 - t.x1) * p0;
+      const ay = t.y1 + (t.y2 - t.y1) * p0;
+      const bx = t.x1 + (t.x2 - t.x1) * p1;
+      const by = t.y1 + (t.y2 - t.y1) * p1;
+      draftCtx.beginPath();
+      draftCtx.moveTo(ax, ay);
+      draftCtx.lineTo(bx, by);
+      draftCtx.stroke();
+      if (t.arrow && p1 >= 0.999) {
+        draftCtx.setLineDash([]);
+        drawArrowHead(draftCtx, t.x1, t.y1, t.x2, t.y2, 5.5);
+        drawArrowHead(draftCtx, t.x2, t.y2, t.x1, t.y1, 5.5);
+      }
+    } else if (t.kind === 'arc') {
+      draftCtx.strokeStyle = t.color;
+      draftCtx.lineWidth = t.width;
+      draftCtx.lineCap = 'round';
+      if (t.dash) draftCtx.setLineDash(t.dash);
+      const aStart = t.a0 + (t.a1 - t.a0) * p0;
+      const aEnd = t.a0 + (t.a1 - t.a0) * p1;
+      draftCtx.beginPath();
+      draftCtx.arc(t.cx, t.cy, t.r, aStart, aEnd);
+      draftCtx.stroke();
+    } else if (t.kind === 'label' && p1 >= 0.999) {
+      draftCtx.font = `${t.bold ? 600 : 500} ${t.size}px "JetBrains Mono", ui-monospace, monospace`;
+      draftCtx.fillStyle = t.color;
+      draftCtx.textAlign = t.align;
+      draftCtx.textBaseline = 'middle';
+      draftCtx.fillText(t.text, t.x, t.y);
+    }
+    draftCtx.restore();
+  }
+
+  function taskTip(t, p) {
+    if (t.kind === 'line') {
+      return [t.x1 + (t.x2 - t.x1) * p, t.y1 + (t.y2 - t.y1) * p];
+    }
+    if (t.kind === 'arc') {
+      const a = t.a0 + (t.a1 - t.a0) * p;
+      return [t.cx + Math.cos(a) * t.r, t.cy + Math.sin(a) * t.r];
+    }
+    return [t.x + p * Math.min(60, t.text.length * 5.2), t.y];
+  }
+
+  /* ---------------- Interactive Spawn & Finger Traces ---------------- */
+  function spawnWorkerAt(px, py, count = 1, drawTrace = true) {
+    if (!hintHidden) {
+      hintHidden = true;
+      hintEl.classList.add('fade');
+    }
+    for (let i = 0; i < count; i++) {
+      if (workers.length < MAX_WORKERS) {
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 42 + Math.random() * 58;
+        const w = createWorker(
+          `U-${String(userWorkerSeq++).padStart(2, '0')}`,
+          px + Math.cos(angle) * dist,
+          py + Math.sin(angle) * dist,
+          true
+        );
+        w.tx = px + (Math.random() - 0.5) * 16;
+        w.ty = py + (Math.random() - 0.5) * 16;
+        workers.push(w);
+      }
+    }
+    if (drawTrace) {
+      // Pull up to 5 closest idle/extra workers to draw crisp orthogonal traces toward touch point
+      const candidates = workers
+        .slice()
+        .sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py))
+        .slice(0, 5);
+      candidates.forEach(w => {
+        const midX = w.x;
+        const midY = py;
+        draftCtx.save();
+        draftCtx.strokeStyle = 'rgba(110, 231, 255, 0.42)';
+        draftCtx.lineWidth = 0.85;
+        draftCtx.setLineDash([3, 3]);
+        draftCtx.beginPath();
+        draftCtx.moveTo(w.x, w.y);
+        draftCtx.lineTo(midX, midY);
+        draftCtx.lineTo(px, py);
+        draftCtx.stroke();
+        draftCtx.setLineDash([]);
+        draftCtx.fillStyle = '#ffd166';
+        draftCtx.beginPath();
+        draftCtx.arc(px, py, 2.2, 0, Math.PI * 2);
+        draftCtx.fill();
+        draftCtx.restore();
+        w.tx = px + (Math.random() - 0.5) * 18;
+        w.ty = py + (Math.random() - 0.5) * 18;
+      });
+      // Snap crosshair marker on canvas
+      draftCtx.save();
+      draftCtx.strokeStyle = 'rgba(255, 209, 102, 0.65)';
+      draftCtx.lineWidth = 0.9;
+      draftCtx.beginPath();
+      draftCtx.arc(px, py, 7, 0, Math.PI * 2);
+      draftCtx.stroke();
+      draftCtx.restore();
+      playTick(1180 + Math.random() * 420, 0.026, 0.03);
+    }
+    updateHud();
+  }
+
+  /* ---------------- HUD Update ---------------- */
+  function updateHud() {
+    const pct = totalTaskCount ? Math.min(100, Math.round((completedTaskCount / totalTaskCount) * 100)) : 0;
+    hudWorkers.textContent = String(workers.length);
+    hudPct.textContent = `${pct}%`;
+    hudTime.textContent = `${Math.min(elapsed, TOTAL_DURATION).toFixed(1).padStart(4, '0')}s`;
+    progFill.style.width = `${pct}%`;
+
+    specWorkers.textContent = String(workers.length);
+    specVectors.textContent = String(completedTaskCount);
+    specElapsed.textContent = `${Math.min(elapsed, TOTAL_DURATION).toFixed(1)}s`;
+    specDpr.textContent = dpr.toFixed(2);
+    specGrid.textContent = showGrid ? 'ON' : 'OFF';
+  }
+
+  /* ---------------- Animation Loop (60fps target) ---------------- */
+  function frame(ts) {
+    if (!lastTs) lastTs = ts;
+    const rawDt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    const dt = rawDt * speed;
+
+    if (elapsed < TOTAL_DURATION + 0.4) {
+      elapsed += dt;
+    }
+
+    // Advance tasks & bake newly drawn segments straight to static draftCanvas
+    let activeTasks = [];
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      if (t.done) continue;
+      if (elapsed >= t.start) {
+        const rawP = Math.min(1, (elapsed - t.start) / Math.max(0.05, t.dur));
+        // Smooth CAD drafting ease-out
+        const eased = 1 - Math.pow(1 - rawP, 2.2);
+        if (eased > t.prevP) {
+          bakeSegment(t, t.prevP, eased);
+          t.prevP = eased;
+          t.progress = eased;
+        }
+        if (rawP >= 1) {
+          t.done = true;
+          completedTaskCount++;
+          if (t.pulse) {
+            pulses.push({ t, p: Math.random(), spd: 0.38 + Math.random() * 0.25 });
+          }
+        } else {
+          activeTasks.push(t);
+        }
+      }
+    }
+
+    // Subtle mechanical drafting audio ticks during active build
+    if (audioOn && activeTasks.length > 0) {
+      audioTimer -= rawDt;
+      if (audioTimer <= 0) {
+        audioTimer = speed > 1 ? 0.055 : 0.095;
+        playTick(760 + Math.random() * 680, 0.015, 0.018);
+      }
+    }
+
+    // Reveal showcase card smoothly once ~90% drawn (or >= 15.6s)
+    const pct = totalTaskCount ? completedTaskCount / totalTaskCount : 0;
+    if (!cardRevealed && (pct >= 0.9 || elapsed >= 15.6)) {
+      cardRevealed = true;
+      if (!cardDismissed) specCard.classList.add('open');
+      playCompleteChime();
+    }
+
+    // Assign active tasks across workers cleanly
+    for (let i = 0; i < workers.length; i++) {
+      const w = workers[i];
+      if (activeTasks.length > 0) {
+        const t = activeTasks[i % activeTasks.length];
+        const [tx, ty] = taskTip(t, t.progress);
+        w.tx = tx;
+        w.ty = ty;
+        w.tone = t.glow || 'cyan';
+      } else {
+        // Gentle orbital patrol across the finished sheet
+        w.idleTimer -= rawDt;
+        if (w.idleTimer <= 0) {
+          w.idleTimer = 1.6 + Math.random() * 2.2;
+          w.tx = sx(0.08 + Math.random() * 0.84);
+          w.ty = sy(0.08 + Math.random() * 0.84);
+        }
+      }
+      // Heavy damped lerp spring
+      const k = 1 - Math.exp(-(activeTasks.length > 0 ? 11 : 2.6) * rawDt);
+      w.x += (w.tx - w.x) * k;
+      w.y += (w.ty - w.y) * k;
+    }
+
+    // -------- Composite Frame --------
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, viewW, viewH);
+
+    // 1. Engineering grid (pre-baked)
+    if (showGrid) {
+      ctx.drawImage(gridCanvas, 0, 0, viewW, viewH);
+    }
+
+    // 2. Permanent baked CAD lines/arcs/labels
+    ctx.drawImage(draftCanvas, 0, 0, viewW, viewH);
+
+    // 3. Signal pulses riding completed MEP wiring traces
+    for (let i = 0; i < pulses.length; i++) {
+      const pl = pulses[i];
+      pl.p = (pl.p + rawDt * pl.spd) % 1;
+      const [px, py] = taskTip(pl.t, pl.p);
+      ctx.drawImage(cyanGlow, px - 8, py - 8, 16, 16);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(px - 1, py - 1, 2, 2);
+    }
+
+    // 4. In-flight partial label previews (typed letter-by-letter live!)
+    ctx.save();
+    for (let i = 0; i < activeTasks.length; i++) {
+      const t = activeTasks[i];
+      if (t.kind === 'label') {
+        const chars = Math.max(1, Math.floor(t.text.length * t.progress));
+        ctx.font = `${t.bold ? 600 : 500} ${t.size}px "JetBrains Mono", ui-monospace, monospace`;
+        ctx.fillStyle = t.color;
+        ctx.textAlign = t.align;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(t.text.slice(0, chars) + '▌', t.x, t.y);
+      }
+    }
+    ctx.restore();
+
+    // 5. Glowing cursor-workers + tiny monospace ID labels
+    ctx.font = '500 7.2px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const labelStride = workers.length > 72 ? 3 : (workers.length > 48 ? 2 : 1);
+
+    for (let i = 0; i < workers.length; i++) {
+      const w = workers[i];
+      const glow = w.tone === 'amber' ? amberGlow : cyanGlow;
+      ctx.drawImage(glow, w.x - 11, w.y - 11, 22, 22);
+
+      // Tiny crisp drafting crosshair cursor
+      ctx.fillStyle = w.tone === 'amber' ? '#ffd166' : '#e6f9ff';
+      ctx.beginPath();
+      ctx.moveTo(w.x, w.y);
+      ctx.lineTo(w.x + 6.5, w.y + 4.5);
+      ctx.lineTo(w.x + 2.8, w.y + 5.2);
+      ctx.lineTo(w.x + 1.8, w.y + 8.6);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle monospace ID label ("W-01", "W-12", "U-01")
+      if (i % labelStride === 0 || w.extra) {
+        ctx.fillStyle = w.tone === 'amber'
+          ? 'rgba(255, 209, 102, 0.78)'
+          : 'rgba(170, 228, 255, 0.68)';
+        ctx.fillText(w.id, w.x + 8, w.y + 1);
+      }
+    }
+
+    updateHud();
+    requestAnimationFrame(frame);
+  }
+
+  /* ---------------- Resize & Events ---------------- */
+  function resize() {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+    canvas.width = Math.round(viewW * dpr);
+    canvas.height = Math.round(viewH * dpr);
+    canvas.style.width = `${viewW}px`;
+    canvas.style.height = `${viewH}px`;
+    resetScene();
+  }
+
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 160);
+  });
+
+  canvas.addEventListener('pointerdown', e => {
+    ensureAudio();
+    dragActive = true;
+    lastDragPt = [e.clientX, e.clientY];
+    spawnWorkerAt(e.clientX, e.clientY, 2, true);
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    if (!dragActive) return;
+    if (!lastDragPt || Math.hypot(e.clientX - lastDragPt[0], e.clientY - lastDragPt[1]) >= 22) {
+      lastDragPt = [e.clientX, e.clientY];
+      spawnWorkerAt(e.clientX, e.clientY, 1, true);
+    }
+  });
+
+  const endDrag = () => { dragActive = false; lastDragPt = null; };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('pointerleave', endDrag);
+
+  /* ---------------- Control Bar Actions ---------------- */
+  btnReplay.addEventListener('click', () => {
+    ensureAudio();
+    playTick(680, 0.035, 0.04);
+    resetScene();
+  });
+
+  btnSpeed.addEventListener('click', () => {
+    ensureAudio();
+    speed = speed === 1 ? 2 : 1;
+    btnSpeed.classList.toggle('active', speed === 2);
+    btnSpeed.textContent = speed === 2 ? '2X: ON' : '2X Speed';
+    playTick(speed === 2 ? 1240 : 720, 0.03, 0.03);
+  });
+
+  btnWorkers.addEventListener('click', () => {
+    ensureAudio();
+    const added = Math.min(12, MAX_WORKERS - workers.length);
+    for (let i = 0; i < added; i++) {
+      const lbl = `W-${String(workers.length + 1).padStart(2, '0')}`;
+      workers.push(createWorker(lbl, sx(0.1 + Math.random() * 0.8), sy(0.1 + Math.random() * 0.8), false));
+    }
+    playTick(1080, 0.03, 0.035);
+    updateHud();
+  });
+
+  btnGrid.addEventListener('click', () => {
+    ensureAudio();
+    showGrid = !showGrid;
+    btnGrid.classList.toggle('active', showGrid);
+    btnGrid.textContent = showGrid ? 'Grid: On' : 'Grid: Off';
+    playTick(showGrid ? 920 : 520, 0.028, 0.028);
+    updateHud();
+  });
+
+  btnAudio.addEventListener('click', () => {
+    ensureAudio();
+    audioOn = !audioOn;
+    btnAudio.classList.toggle('active', audioOn);
+    btnAudio.textContent = audioOn ? 'Audio: On' : 'Audio: Off';
+    if (audioOn) playTick(1046, 0.04, 0.04);
+  });
+
+  btnHideCard.addEventListener('click', () => {
+    cardDismissed = true;
+    specCard.classList.remove('open');
+    btnShowCard.classList.add('show');
+  });
+
+  btnShowCard.addEventListener('click', () => {
+    cardDismissed = false;
+    specCard.classList.add('open');
+    btnShowCard.classList.remove('show');
+  });
+
+  /* ---------------- Boot ---------------- */
+  btnGrid.textContent = 'Grid: On';
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
