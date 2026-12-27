@@ -145,7 +145,7 @@
     position: fixed;
     left: 12px;
     right: 12px;
-    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 98px);
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 106px);
     z-index: 20;
     display: flex;
     justify-content: center;
@@ -278,7 +278,7 @@
   .reopen-chip {
     position: fixed;
     right: 12px;
-    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 98px);
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 106px);
     z-index: 20;
     appearance: none;
     border: 1px solid var(--hair-strong);
@@ -326,14 +326,14 @@
   .ctrl {
     appearance: none;
     min-height: 36px;
-    padding: 6px 6px;
+    padding: 6px 5px;
     border: 1px solid rgba(110, 231, 255, 0.18);
     background: rgba(14, 44, 80, 0.45);
     color: var(--ink);
     font-family: var(--mono);
-    font-size: 9.2px;
+    font-size: 9px;
     font-weight: 500;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.07em;
     text-transform: uppercase;
     white-space: nowrap;
     cursor: pointer;
@@ -373,6 +373,17 @@
     width: 0%;
     background: linear-gradient(90deg, var(--cyan), var(--amber));
     transition: width 0.12s linear;
+  }
+
+  @media (max-width: 420px) {
+    .brand-chip, .stat-chip {
+      padding: 6px 8px;
+      gap: 6px;
+      font-size: 9.2px;
+      letter-spacing: 0.1em;
+    }
+    .spec-card { padding: 14px 14px 13px; }
+    .card-title { font-size: 24px; }
   }
 
   @media (min-width: 600px) {
@@ -587,7 +598,7 @@
   function computeLayout() {
     const padX = viewW < 520 ? 14 : 36;
     const topSafe = viewW < 520 ? 64 : 68;
-    const botSafe = viewW < 520 ? 112 : 84;
+    const botSafe = viewW < 520 ? 116 : 84;
     const availW = Math.max(240, viewW - padX * 2);
     const availH = Math.max(300, viewH - topSafe - botSafe);
 
@@ -869,11 +880,11 @@
 
     // ----- ZONE E: Sheet Title Stamp (13.4s – 16.5s) -----
     addRect(0.05, 0.90, 0.90, 0.068, 13.4, 1.6, { color: 'rgba(110,231,255,0.55)', width: 1.0 });
-    addLine(0.62, 0.90, 0.62, 0.968, 14.0, 0.5, { color: 'rgba(110,231,255,0.42)', width: 0.8 });
-    addLabel(0.08, 0.927, 'NAIMISH.DEV · BLUEPRINT STUDIO', 14.2, 1.4, { color: '#ffffff', bold: true, size: viewW < 520 ? 8.3 : 10.5 });
-    addLabel(0.08, 0.950, 'AUTO-ARCHITECT · LIVE MULTI-AGENT CAD', 14.8, 1.3, { color: 'rgba(145,212,248,0.72)', size: 7.0 });
-    addLabel(0.65, 0.927, 'SCALE 1:100', 14.9, 0.9, { color: '#ffd166', size: 7.4, bold: true });
-    addLabel(0.65, 0.950, 'DWG A-01 / R2', 15.3, 0.8, { color: 'rgba(190,226,250,0.72)', size: 6.8 });
+    addLine(0.66, 0.90, 0.66, 0.968, 14.0, 0.5, { color: 'rgba(110,231,255,0.42)', width: 0.8 });
+    addLabel(0.075, 0.927, 'NAIMISH.DEV · BLUEPRINT STUDIO', 14.2, 1.4, { color: '#ffffff', bold: true, size: viewW < 520 ? 6.6 : 10.2 });
+    addLabel(0.075, 0.950, 'AUTO-ARCHITECT · LIVE MULTI-AGENT CAD', 14.8, 1.3, { color: 'rgba(145,212,248,0.72)', size: viewW < 520 ? 5.6 : 7.0 });
+    addLabel(0.685, 0.927, 'SCALE 1:100', 14.9, 0.9, { color: '#ffd166', size: viewW < 520 ? 6.4 : 7.4, bold: true });
+    addLabel(0.685, 0.950, 'DWG A-01 / R2', 15.3, 0.8, { color: 'rgba(190,226,250,0.72)', size: viewW < 520 ? 5.8 : 6.8 });
 
     // Datum crosshairs on outer left/right midpoint
     addLine(0.04, 0.47, 0.09, 0.47, 15.0, 0.6, { color: '#ffd166', width: 1.0 });
